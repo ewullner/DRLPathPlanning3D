@@ -1,0 +1,6 @@
+pygame
+PyOpenGL
+PyOpenGL_accelerate
+websockets
+numpy
+asyncio

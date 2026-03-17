@@ -1,0 +1,19 @@
+{
+    "options": {
+        "target_distances": [
+            4,
+            7
+        ],
+        "num_moving_obstacles": [
+            0,
+            4,
+            10
+        ],
+        "num_drones": [
+            1
+        ],
+        "map_paths": [
+            "../maps/map_10_obstable_600x600px.png"
+        ]
+    }
+}
