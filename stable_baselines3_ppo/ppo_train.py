@@ -154,11 +154,7 @@ else:
 
 # Verificar se há um modelo existente para ser carregado
 if state_dict_path and os.path.exists(state_dict_path):
-    # Fix for 'ValueError: specified policy kwargs do not equal stored' due to __mp_main__ mismatch
-    load_params = custom_hyperparameters.copy()
-    if 'policy_kwargs' in load_params:
-        del load_params['policy_kwargs']
-    model = PPO.load(state_dict_path, env, **load_params)
+    model = PPO.load(state_dict_path, env, **custom_hyperparameters)
     print(f"Modelo carregado de {state_dict_path}")
 else:
     # Crie o modelo PPO usando MultiInputPolicy com hiperparâmetros personalizados
@@ -181,21 +177,13 @@ class TensorboardCallback(BaseCallback):
 
     def _on_step(self) -> bool:
         if self.num_timesteps % 1000 == 0:
-
-            # Use env_method to be compatible with both DummyVecEnv and SubprocVecEnv
-            try:
-                # Get stats from the first environment (index 0)
-                interval_stats_list = self.training_env.env_method("get_interval_stats", indices=[0])
-                interval_stats = interval_stats_list[0]
-            except Exception as e:
-                print(f"Error getting stats: {e}")
-                interval_stats = None
+            original_env = self.training_env.envs[0]  # acesso direto ao ambiente real
             
             # --- Per-Robot & General Metrics ---
             metrics_to_sum = {
                 'wall_collision': 0, 
                 'robots_collision': 0, 
-                'goals_target': 0, 
+                'goals_target': 0,
                 'episodes': 0
             }
             
@@ -203,17 +191,10 @@ class TensorboardCallback(BaseCallback):
             total_reward_mean = 0
             total_path_len_mean = 0
             
-            if interval_stats:
-                # interval_stats = original_env.get_interval_stats() 
-                # ^ Already fetched above
+            if hasattr(original_env, 'get_interval_stats'):
+                interval_stats = original_env.get_interval_stats()
                 
-                # We need num_robots. Can get via get_attr or assume from stats size
-                # num_robots = original_env.num_robots
-                try:
-                    num_robots = self.training_env.get_attr("num_robots", indices=[0])[0]
-                except:
-                    num_robots = 1 # Fallback
-
+                num_robots = original_env.num_robots
                 for i in range(num_robots):
                     episodes_count = interval_stats['episodes'].get(i, 0)
                     
@@ -244,20 +225,12 @@ class TensorboardCallback(BaseCallback):
                     total_reward_mean += interval_stats['reward_mean'][i]
                     total_path_len_mean += interval_stats['path_len_mean'][i]
             
-
+            elif hasattr(original_env, 'robots'):
+                # ... Fallback legacy code ...
+                pass
                 
             # Log General (Sum) -> Runs regardless of data source
-            # STRICT ERROR HANDLING: If we can't get the parameters, we MUST fail.
-            env_parameters_list = self.training_env.get_attr("parameters", indices=[0])
-            if not env_parameters_list:
-                raise RuntimeError("CRITICAL: Could not retrieve environment parameters from worker 0. Map name unknown.")
-            
-            env_parameters = env_parameters_list[0]
-            if "map" not in env_parameters or "map_name" not in env_parameters["map"]:
-                raise ValueError(f"CRITICAL: Environment parameters missing 'map_name'. Params: {env_parameters}")
-                
-            map_name = env_parameters["map"]["map_name"]
-            print(f"[DEBUG] Logging metrics for Map: {map_name}") # Explicit debug log
+            map_name = original_env.parameters["map"]["map_name"]
             
             # 1. Map-Specific General (Sum)
             self.writer.add_scalar(f'{map_name}/General/Wall_Collision', metrics_to_sum['wall_collision'], self.num_timesteps)
@@ -309,8 +282,12 @@ class TensorboardCallback(BaseCallback):
             # Just taking Robot 0 as representative for "custom/" or maybe average?
             # Existing code took Robot 0. I will keep it but maybe it's less useful now.
             # Actually, standardizing on Robot 0 for "custom/" is fine for legacy views.
-            # Original Custom Metrics logic removed as original_env is not available in SubprocVecEnv.
-            # All relevant metrics are already logged via the detailed writers above.
+            if hasattr(original_env, 'robots') and len(original_env.robots) > 0:
+                robot0_info = original_env.robots[0].get_information()
+                custom_metrics = ['path_lenght_mean', 'wall_collision', 'robots_collision', 'goals_target', 'reward_mean' ]
+                for metric in custom_metrics:
+                    value = robot0_info.get(metric, 0)
+                    self.logger.record(f'custom/{metric}', value)
     
             train_metrics = ['approx_kl', 'entropy_loss', 'explained_variance', 'loss', 'policy_gradient_loss', 'value_loss']
             for metric in train_metrics:

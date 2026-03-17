@@ -12,47 +12,32 @@ import torch.nn as nn
 from gymnasium import spaces
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 from torch.utils.tensorboard import SummaryWriter
-import gc # OPTIMIZATION: For periodic garbage collection in callback
 
 class CustomCNN(BaseFeaturesExtractor):
     """
-    True 3D CNN for 15x15x15 voxel grids.
-    Input is treated as (Batch, Channel=1, Depth=15, Height=15, Width=15).
+    CNN for 15x15x15 grids (treated as 15 channels of 15x15 images).
     """
     def __init__(self, observation_space: spaces.Box, features_dim: int = 256):
         super().__init__(observation_space, features_dim)
-        # Expected input: (15, 15, 15) -> We will unsqueeze to (1, 15, 15, 15)
-        n_input_channels = 1 
-        
+        n_input_channels = observation_space.shape[0] # Expects (15, 15, 15) -> 15 Channels
         self.cnn = nn.Sequential(
-            # Input: (B, 1, 15, 15, 15)
-            # Stride=2 to downsample (15 -> 8)
-            nn.Conv3d(n_input_channels, 32, kernel_size=3, stride=2, padding=1),
+            nn.Conv2d(n_input_channels, 32, kernel_size=3, stride=1, padding=1),
             nn.ReLU(),
-            # (B, 32, 8, 8, 8)
-            # Stride=2 to downsample (8 -> 4)
-            nn.Conv3d(32, 64, kernel_size=3, stride=2, padding=1),
+            nn.Conv2d(32, 64, kernel_size=3, stride=1, padding=1),
             nn.ReLU(),
-            # (B, 64, 4, 4, 4)
-            nn.Conv3d(64, 64, kernel_size=3, stride=1, padding=1),
+            nn.Conv2d(64, 64, kernel_size=3, stride=1, padding=1),
             nn.ReLU(),
-            # (B, 64, 4, 4, 4)
             nn.Flatten(),
         )
         # Compute shape by doing one forward pass
         with th.no_grad():
-            # Sample (15, 15, 15) -> Unsqueeze to (1, 1, 15, 15, 15)
             sample = th.as_tensor(observation_space.sample()[None]).float()
-            sample = sample.unsqueeze(1) # Add Channel Dim
             n_flatten = self.cnn(sample).shape[1]
 
         self.linear = nn.Sequential(nn.Linear(n_flatten, features_dim), nn.ReLU())
 
     def forward(self, observations: th.Tensor) -> th.Tensor:
-        # observations shape: (Batch, 15, 15, 15)
-        # We need (Batch, 1, 15, 15, 15) for Conv3d
-        input_tensor = observations.unsqueeze(1)
-        return self.linear(self.cnn(input_tensor))
+        return self.linear(self.cnn(observations))
 
 class CustomCombinedExtractor(BaseFeaturesExtractor):
     def __init__(self, observation_space: spaces.Dict):
@@ -134,30 +119,20 @@ action_noise = OrnsteinUhlenbeckActionNoise(
     theta=action_noise_theta
 )
 
-# FIX 28: Phase-Aware Learning Rate
-# If loading a model (Transfer), use Lower LR (2e-5) to prevent catastrophic unlearning.
-# If starting fresh, use Standard LR (1e-4).
-current_lr = 2e-5 if (state_dict_path and os.path.exists(state_dict_path)) else 1e-4
-if state_dict_path and os.path.exists(state_dict_path):
-    print(f">>> CARREGANDO MODELO: Modo 'Fine-Tuning' ativado (LR={current_lr})")
-
 custom_hyperparameters = {
-    'learning_rate': current_lr, # FIX 28
-    'batch_size': 256,
+    'learning_rate': 1e-3, # Increased from 3e-5 for DDPG
+    'batch_size': batch_size,
     'gamma': gamma,
     'verbose': verbose,
-    'tau': 0.001, 
-    'batch_size': 256, 
-    'buffer_size': 25000 if "Part0" not in os.getenv("RUN_ID", "Part0") else 100000, # FIX 42: Flush "Empty Map" memories on transfer. Prevent Negative Transfer.
+    'tau': tau,
+    'batch_size': batch_size,
+    'buffer_size': buffer_size,
     'learning_starts': learning_starts,
-    'train_freq': (200, "step"), # Aggressive optimization for FPS
-    'gradient_steps': 3, # OPTIMIZATION: Kept at 3 (Ratio 0.015) for FPS.
+    'train_freq': train_freq,
+    'gradient_steps': 200, # Increased to match train_freq (approx 1:1)
     'action_noise': action_noise,
     'policy_kwargs': dict(
         features_extractor_class=CustomCombinedExtractor,
-        n_critics=1,
-        net_arch=[400, 300],
-        optimizer_kwargs=dict(weight_decay=1e-4)
     )
 }
 
@@ -168,28 +143,12 @@ if os.path.exists(vecnorm_path):
     env = VecNormalize.load(vecnorm_path, env)
     print(f"VecNormalize carregado de {vecnorm_path}")
 else:
-    env = VecNormalize(env, norm_obs=True, norm_reward=True)
-    print("Novo--->VecNormalize criado (norm_reward=True).")
+    env = VecNormalize(env, norm_obs=False, norm_reward=True)
+    print("Novo--->VecNormalize criado.")
 
 if state_dict_path and os.path.exists(state_dict_path):
-    # Avoid policy_kwargs mismatch error during load
-    load_params = custom_hyperparameters.copy()
-    if 'policy_kwargs' in load_params:
-        del load_params['policy_kwargs']
-    model = DDPG.load(state_dict_path, env, **load_params)
+    model = DDPG.load(state_dict_path, env, **custom_hyperparameters)
     print(f"Modelo carregado de {state_dict_path}")
-
-    # LOAD REPLAY BUFFER (Fix for Catastrophic Forgetting)
-    rb_path = state_dict_path.replace(".zip", "_rb.pkl")
-    if os.path.exists(rb_path):
-        print(f">>> CARREGANDO REPLAY BUFFER: {rb_path}")
-        try:
-            model.load_replay_buffer(rb_path)
-        except Exception as e:
-            print(f">>> AVISO: ARQUIVO DE BUFFER CORROMPIDO ({e}).")
-            print(">>> Ignorando buffer antigo e iniciando com Buffer Vazio (Pesos do modelo preservados).")
-    else:
-        print(f">>> AVISO: Replay Buffer não encontrado em {rb_path}. Começando com buffer vazio.")
 else:
     model = DDPG("MultiInputPolicy", env, **custom_hyperparameters)
     print(f"Novo--->Criando Modelo DDPG usando MultiInputPolicy.")
@@ -208,10 +167,6 @@ class TensorboardCallback(BaseCallback):
              self.writer = SummaryWriter(os.path.join(tb_base_dir, tensor_board_name))
 
     def _on_step(self) -> bool:
-        # OPTIMIZATION: Explicit GC every 10k steps to prevent slow leaks/fragmentation
-        if self.num_timesteps % 10000 == 0:
-            gc.collect()
-
         if self.num_timesteps % 1000 == 0:
             original_env = self.training_env.envs[0]
             
@@ -337,11 +292,10 @@ class TensorboardCallback(BaseCallback):
                 self.initial_sigma = self.model.action_noise._sigma.copy()
             
             progress = self.num_timesteps / self.locals['total_timesteps']
-            current_sigma = self.initial_sigma * (1 - progress) + 0.1 * progress
+            current_sigma = self.initial_sigma * (1 - progress) + 0.05 * progress
             self.model.action_noise._sigma = current_sigma
-            # Log sigma (Only every 1000 steps to save performance)
-            if self.num_timesteps % 1000 == 0:
-                self.writer.add_scalar('Train/Action_Noise_Sigma', np.mean(current_sigma), self.num_timesteps)
+            # Log sigma
+            self.writer.add_scalar('Train/Action_Noise_Sigma', np.mean(current_sigma), self.num_timesteps)
 
         return True
 
@@ -368,12 +322,9 @@ if run_id:
 else:
     run_name = f"DDPG_train_{parameters['map']['map_name']}_{date_time}"
 
-# Salve o modelo DDPG
 model.save(f"trained_models/{run_name}")
 print(f"Modelo salvo em trained_models/{run_name}")
-# Salve o Replay Buffer (Sinergia com DQN)
-model.save_replay_buffer(f"trained_models/{run_name}_rb")
-# Salve o VecNormalize (muito importante para inferência correta)
+
 env.save(f"vec_normalize/{run_name}_vecnormalize.pkl")
 print(f"VecNormalize salvo em vec_normalize/{run_name}_vecnormalize.pkl")
 

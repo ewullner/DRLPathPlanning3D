@@ -107,7 +107,6 @@ class SingleAgentEnv(gym.Env):
 
         self.laser_map_size = self.parameters["agent"]["laser_map_size"]
         self.laser_map = None
-        self.laser_map_buffers = [None] * self.max_robots # OPTIMIZATION: One buffer per robot
         self.trajectory_length = self.parameters["agent"]["trajectory_length"]
         self.all_rewards_episode = []
         
@@ -115,19 +114,6 @@ class SingleAgentEnv(gym.Env):
              self.num_random_robots = int(os.getenv("NUM_RANDOM_ROBOTS"))
         else:
              self.num_random_robots = self.parameters["agent"]["num_random_robots"]
-
-        # --- Map Override Logic ---
-        # Ensure self.parameters["map"] reflects the actual map being used
-        env_map_path = os.getenv("MAP_FILE_PATH")
-        if env_map_path:
-            if not os.path.exists(env_map_path):
-                raise FileNotFoundError(f"CRITICAL ERROR: Map file not found at {env_map_path} provided by MAP_FILE_PATH env var.")
-            
-            self.parameters["map"]["map_path"] = env_map_path
-            self.parameters["map"]["map_name"] = os.path.basename(env_map_path)
-            print(f">>> ENVIRONMENT INITIALIZED WITH MAP: {self.parameters['map']['map_name']} (Obstacles: {self.num_random_robots})")
-        else:
-             print(f">>> ENVIRONMENT INITIALIZED WITH DEFAULT MAP: {self.parameters['map']['map_name']} (Obstacles: {self.num_random_robots})")
              
         self.robot_cells = 0.7
         self.safe_distance = self.parameters["agent"]["safe_distance"]
@@ -200,11 +186,10 @@ class SingleAgentEnv(gym.Env):
         self.collision_penalty = self.parameters["reward"]["collision"]
         self.walking = self.parameters["reward"]["walking"]
         self.goal_target_rw = self.parameters["reward"]["goal_target"]
-        self.towards_goal = float(os.getenv("TOWARDS_GOAL", self.parameters["reward"]["towards_goal"])) # FIX: Allow Env Override
+        self.towards_goal = self.parameters["reward"]["towards_goal"]
         self.repeated_pose = self.parameters["reward"]["repeated_pose"]
         self.distance_mobile = self.parameters["reward"]["distance_mobile"]
         self.collision_mobile = self.parameters["reward"]["collision_mobile"]
-        self.living_penalty = float(os.getenv("LIVING_PENALTY", self.parameters["reward"].get("living_penalty", -0.05))) # FIX: Allow Env Override
         self.reward = 0.0
 
         # Action space setup (Use MAX robots)
@@ -231,9 +216,9 @@ class SingleAgentEnv(gym.Env):
         if self.obs_laser_map:
             self.observation_space.spaces.update({
                 f"laser_map_robot{i}": spaces.Box(
-                    low=0, high=255, 
+                    low=0.0, high=1.0, 
                     shape=(self.laser_map_size, self.laser_map_size, self.laser_map_size), 
-                    dtype=np.uint8
+                    dtype=np.float32
                 ) for i in range(self.max_robots)
             })
             
@@ -301,10 +286,6 @@ class SingleAgentEnv(gym.Env):
                             
                             found_obstacle = True
                             break
-        
-        # OPTIMIZATION: Cache static walls data once to avoid np.argwhere every frame
-        walls_indices = np.argwhere(self.grid_matrix == self.occupied_cells)
-        self.cached_walls_data = walls_indices.tolist()
 
     def get_laser_map(self, robot_id):
         robot_pos = self.robots[robot_id].agent_global_position.astype(int)
@@ -313,13 +294,7 @@ class SingleAgentEnv(gym.Env):
         y_start = robot_pos[1] - half; y_end = y_start + self.laser_map_size
         z_start = robot_pos[2] - half; z_end = z_start + self.laser_map_size
 
-        # OPTIMIZATION: Use pre-allocated buffer for this robot
-        if self.laser_map_buffers[robot_id] is None:
-             self.laser_map_buffers[robot_id] = np.full((self.laser_map_size, self.laser_map_size, self.laser_map_size), self.occupied_cells * 255, dtype=np.uint8)
-        else:
-             self.laser_map_buffers[robot_id].fill(int(self.occupied_cells * 255))
-        
-        self.laser_map = self.laser_map_buffers[robot_id] # Reference
+        self.laser_map = np.full((self.laser_map_size, self.laser_map_size, self.laser_map_size), self.occupied_cells, dtype=np.float32)
 
         src_x_start = max(0, x_start); src_x_end = min(self.n_cells_x, x_end)
         src_y_start = max(0, y_start); src_y_end = min(self.n_cells_y, y_end)
@@ -331,18 +306,18 @@ class SingleAgentEnv(gym.Env):
 
         if (dst_x_end > dst_x_start) and (dst_y_end > dst_y_start) and (dst_z_end > dst_z_start):
             self.laser_map[dst_x_start:dst_x_end, dst_y_start:dst_y_end, dst_z_start:dst_z_end] = \
-                (self.grid_matrix[src_x_start:src_x_end, src_y_start:src_y_end, src_z_start:src_z_end] * 255).astype(np.uint8)
+                self.grid_matrix[src_x_start:src_x_end, src_y_start:src_y_end, src_z_start:src_z_end]
 
         for obs_pos in self.random_robots_positions:
             ox, oy, oz = obs_pos.astype(int)
             if (x_start <= ox < x_end) and (y_start <= oy < y_end) and (z_start <= oz < z_end):
                 lx = ox - x_start; ly = oy - y_start; lz = oz - z_start
-                self.laser_map[lx, ly, lz] = int(self.robot_cells * 255)
+                self.laser_map[lx, ly, lz] = self.robot_cells
 
         tx, ty, tz = self.target_position.astype(int)
         if (x_start <= tx < x_end) and (y_start <= ty < y_end) and (z_start <= tz < z_end):
             lx = tx - x_start; ly = ty - y_start; lz = tz - z_start
-            self.laser_map[lx, ly, lz] = int(self.target_cell * 255)
+            self.laser_map[lx, ly, lz] = self.target_cell
 
         return self.laser_map
 
@@ -375,7 +350,7 @@ class SingleAgentEnv(gym.Env):
             if self.num_random_robots > current_len:
                 # Add more
                 for _ in range(self.num_random_robots - current_len):
-                    self.random_robots_positions.append(np.zeros(3, dtype=np.int32))
+                    self.random_robots_positions.append(np.zeros(2, dtype=np.int32))
             elif self.num_random_robots < current_len:
                 # Truncate (actually just use subset in loops, but resizing list is cleaner)
                 self.random_robots_positions = self.random_robots_positions[:self.num_random_robots]
@@ -499,21 +474,9 @@ class SingleAgentEnv(gym.Env):
             curr_position = np.zeros(3, dtype=np.int32)
             while repeating:
                 repeating = False
-                if self.target_spawn_distance is not None:
-                     # Spawn near target to ensure interaction
-                     r = self.target_spawn_distance * 2 + 5 # Margin (More space)
-                     x_min = max(0, self.target_position[0] - int(r))
-                     x_max = min(self.n_cells_x, self.target_position[0] + int(r))
-                     y_min = max(0, self.target_position[1] - int(r))
-                     y_max = min(self.n_cells_y, self.target_position[1] + int(r))
-                     
-                     x = np.random.randint(x_min, x_max) if x_max > x_min else x_min
-                     y = np.random.randint(y_min, y_max) if y_max > y_min else y_min
-                     z = np.random.randint(0, self.n_cells_z)
-                else:
-                    x = np.random.randint(0, self.n_cells_x)
-                    y = np.random.randint(0, self.n_cells_y)
-                    z = np.random.randint(0, self.n_cells_z)
+                x = np.random.randint(0, self.n_cells_x)
+                y = np.random.randint(0, self.n_cells_y)
+                z = np.random.randint(0, self.n_cells_z)
                 curr_position = np.array([x, y, z], dtype=np.int32)
                 if self.grid_matrix[x, y, z] == self.occupied_cells: repeating = True; continue
                 if np.array_equal(curr_position, self.target_position): repeating = True; continue
@@ -543,12 +506,13 @@ class SingleAgentEnv(gym.Env):
         
         dqn_action_for_r0 = None
         if self.dqn:
-             # Robustly extract integer action, handling scalars, 0-d arrays, and 1-element arrays
-             try:
-                 dqn_action_for_r0 = int(np.array(action).item())
-             except (ValueError, TypeError):
-                 # Fail-safe (unlikely to reach if action is from SB3)
-                 dqn_action_for_r0 = int(action[0]) if hasattr(action, '__getitem__') else 0
+             if isinstance(action, (int, np.int64, np.int32)):
+                 dqn_action_for_r0 = action
+             elif isinstance(action, (list, np.ndarray)) and len(action) == 1:
+                 dqn_action_for_r0 = int(action[0])
+             else:
+                  # Pode vir array se for vetorizado, mas aqui é DummyVecEnv com 1 env
+                 dqn_action_for_r0 = int(action) if np.isscalar(action) else int(action[0])
 
         for i in range(self.num_robots):
             direction = np.zeros(3, dtype=np.int32)
@@ -559,9 +523,9 @@ class SingleAgentEnv(gym.Env):
                 # Robot > 0 fica parado
                 if i == 0 and len(raw_action) >= 3:
                     ax, ay, az = raw_action[0], raw_action[1], raw_action[2]
-                    dx = 1 if ax > 0.05 else (-1 if ax < -0.05 else 0)
-                    dy = 1 if ay > 0.05 else (-1 if ay < -0.05 else 0)
-                    dz = 1 if az > 0.15 else (-1 if az < -0.15 else 0)
+                    dx = 1 if ax > 0.1 else (-1 if ax < -0.1 else 0)
+                    dy = 1 if ay > 0.1 else (-1 if ay < -0.1 else 0)
+                    dz = 1 if az > 0.1 else (-1 if az < -0.1 else 0)
                     direction = np.array([dx, dy, dz], dtype=np.int32)
                 else:
                     direction = np.zeros(3, dtype=np.int32)
@@ -609,115 +573,91 @@ class SingleAgentEnv(gym.Env):
             self.visible_random_robots[i] = visibles
 
         terminated = False; truncated = False 
-        
-        # FIX 33: Memory Safeguard
-        # If the runner (callback) forgets to call get_interval_stats(), these lists grow infinitely.
-        # We force a clear if they get too big to prevent linear slowdown.
-        if len(self.log_path_lens[0]) > 5000:
-            self.get_interval_stats() # Clears the lists
-
-        # --- UNIFIED COLLISION & GOAL LOGIC ---
-        # We iterate robots and check conditions in priority order:
-        # 1. Wall Collision (Most critical)
-        # 2. Robot-Robot Collision
-        # 3. Mobile Obstacle Collision
-        # 4. Goal Reached
-        
-        # Pre-calculate counts for Robot-Robot collision
-        positions_list = [tuple(pos.tolist()) for pos in add_pos]
-        pos_counts = Counter(positions_list)
-
         for i in range(self.num_robots):
-            # If episode already terminated by another robot (in shared mission), skip or break?
-            # For now, if any robot terminates, the episode ends.
-            if terminated: break
-
-            # 1. Wall Collision
             _x, _y, _z = map(int, add_pos[i])  
             if self.grid_matrix[_x, _y, _z] == self.occupied_cells:
                 if len(self.robots[i].trajectory) >= 1: self.robots[i].trajectory.pop() 
                 if len(self.robots[i].trajectory) >= 1: self.robots[i].set_agent_global_position(np.array(self.robots[i].trajectory[-1], dtype=np.float32))
                 self.reward += self.collision_penalty; self.collision_fix[i] += 1
-                self.log_coll_wall[i] += 1
+                self.log_coll_wall[i] += 1 # Interval Log
                 self.robots[i].update_collision(self.collision_fix[i], self.collision_mov[i])
                 self.all_paths_episode.append(self.path_len); self.all_rewards_episode.append(self.reward)
-                self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward
-                self.path_len = 0; terminated = True
-                continue # Skip other checks for this robot
+                self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward # Interval Log
+                self.path_len = 0; terminated = True; break
 
-            # 2. Robot-Robot Collision (Self-collision or with others)
-            if self.num_robots > 1 and pos_counts[positions_list[i]] > 1:
-                self.reward += self.collision_penalty; self.collision_mov[i] += 1
-                self.log_coll_rob[i] += 1 
-                self.robots[i].update_collision(self.collision_fix[i], self.collision_mov[i])
-                self.all_paths_episode.append(self.path_len); self.all_rewards_episode.append(self.reward)
-                self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward
-                self.path_len = 0; terminated = True
-                continue
+        if self.num_robots > 1:
+            positions_list = [tuple(pos.tolist()) for pos in add_pos]
+            pos_counts = Counter(positions_list)
+            for i, pos in enumerate(positions_list):
+                if pos_counts[pos] > 1:            
+                    self.reward += self.collision_penalty; self.collision_mov[i] += 1
+                    self.log_coll_rob[i] += 1 # Interval Log
+                    self.robots[i].update_collision(self.collision_fix[i], self.collision_mov[i])
+                    self.all_paths_episode.append(self.path_len); self.all_rewards_episode.append(self.reward)
+                    self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward # Interval Log
+                    self.path_len = 0; terminated = True
 
-            # 3. Mobile Obstacle Collision
-            hit_mobile = False
+        for i in range(self.num_robots):
+            _x, _y, _z = map(int, add_pos[i])
             for obs_pos in self.random_robots_positions:
                 if np.array_equal(obs_pos, [int(_x), int(_y), int(_z)]):
                     self.reward += self.collision_mobile; self.collision_mov[i] += 1
-                    self.log_coll_rob[i] += 1
                     self.robots[i].update_collision(self.collision_fix[i], self.collision_mov[i])
                     self.all_paths_episode.append(self.path_len); self.all_rewards_episode.append(self.reward)
-                    self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward
-                    self.path_len = 0; terminated = True; hit_mobile = True
-                    break
-            if hit_mobile: continue
+                    self.path_len = 0; terminated = True; break
 
-            # 4. Goal Check (Only if no collision occurred)
-            # Use current position (which matches add_pos[i] since no wall collision)
-            # Actually use robots[i].agent_global_position which was updated in move()
+        for i in range(self.num_robots):
             relative_position = self.target_position - self.robots[i].agent_global_position 
             abs_position = np.abs(relative_position)
             if (abs_position[0] < self.distance_goal_target and abs_position[1] < self.distance_goal_target and abs_position[2] < self.distance_goal_target):
-                self.reward += 100.0 # Force High Reward
-                self.n_goal_target += 1
-                self.log_goals[i] += 1
+                self.reward += self.goal_target_rw; self.n_goal_target += 1
+                self.log_goals[i] += 1 # Interval Log
                 self.robots[i].update_goal_target()
                 self.all_paths_episode.append(self.path_len); self.all_rewards_episode.append(self.reward)
-                self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward
+                self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward # Interval Log
                 self.path_len = 0; terminated = True
-                continue
-
-
-
-            # -------------------------------------------------------
-            # If we are here, NO termination happened for this robot.
-            # Apply Shaping Reward
             
-            # Movement/Shape Reward (Simplified)
-            # Only reward actual progress, penalize stagnation lightly
             distance = np.linalg.norm(abs_position.astype(np.float32))
             if self.first_distance == 0.0: self.first_distance = distance
-            
-            # Reward for getting closer (Dense Reward)
-            # Scale: 1 unit closer = +self.towards_goal point. 
-            diff = self.last_distance[i] - distance
-            multiplier = self.towards_goal if self.towards_goal != 0 else 1.0
-            self.reward += diff * multiplier 
-            
+            reward_towards = self.last_distance[i] - distance
+            self.reward += reward_towards * self.towards_goal
             self.last_distance[i] = distance
- 
-        if self.current_step >= self.n_steps:
-             truncated = True
-             # Log Timeout as a valid episode for denominator count
-             # Since it's a timeout, we append current path len and rewards
-             for i in range(self.num_robots):
-                 self.log_path_lens[i].append(self.path_len)
-                 # Note: self.reward accumulator is already up to date
-                 self.log_rewards[i] += self.reward 
-                 self.all_paths_episode.append(self.path_len)
-                 self.all_rewards_episode.append(self.reward)
-                 
-             self.path_len = 0
 
-        # 3. Living Penalty (Force speed)
+        if self.current_step >= self.n_steps:
+            truncated = True
+            for i in range(self.num_robots):
+                self.robots[i].update_collision(self.collision_fix[i], self.collision_mov[i])
+
+            self.all_paths_episode.append(self.path_len); self.all_rewards_episode.append(self.reward)
+            for i in range(self.num_robots):
+                 self.log_path_lens[i].append(self.path_len); self.log_rewards[i] += self.reward # Interval Log
+            self.path_len = 0
+
         if not terminated and not truncated:
-            self.reward += self.living_penalty # FIX: Stronger penalty (-1.0) to force efficiency.
+            self.reward += self.walking
+            self.all_rewards_episode.append(self.reward)            
+            for i in range(self.num_robots):
+                pos_counts = {}
+                for pos in self.robots[i].trajectory[-10:]:
+                    key = tuple(pos)
+                    pos_counts[key] = pos_counts.get(key, 0) + 1
+                repeated = sum(1 for count in pos_counts.values() if count > 1)
+                self.reward += repeated * self.repeated_pose
+
+            for i in range(self.num_robots):
+                robot_pos = self.robots[i].agent_global_position.astype(np.float32)
+                last_pos = np.array(self.robots[i].trajectory[-2], dtype=np.float32) if len(self.robots[i].trajectory) >= 2 else robot_pos
+                move_dir = robot_pos - last_pos
+                if np.linalg.norm(move_dir) > 0: move_dir = move_dir / np.linalg.norm(move_dir)
+                for obs_pos in self.visible_random_robots.get(i, []):
+                    direction = obs_pos.astype(np.float32) - robot_pos
+                    dist = np.linalg.norm(direction)
+                    if dist <= self.safe_distance:
+                        unit_dir = direction / dist if dist > 0 else np.zeros(3)
+                        cos_angle = np.dot(move_dir, unit_dir)
+                        self.reward -= self.distance_mobile * (1 + cos_angle)
+                    else:
+                        self.reward += self.distance_mobile * 0.5
 
         if self.all_rewards_episode:
             if isinstance(self.all_rewards_episode, list): rewards_array = np.array(self.all_rewards_episode, dtype=np.float32)
@@ -741,7 +681,7 @@ class SingleAgentEnv(gym.Env):
         if self.render_mode == "human": 
             self._render_frame()
         
-        #if self.total_step % 10000 == 0: gc.collect() # OPTIMIZATION: Removed manual GC. handled by Python.
+        if self.total_step % 10000 == 0: gc.collect()    
         return self.get_observations(), float(self.reward), terminated, truncated, self.get_info()
 
     def get_info(self):
@@ -773,7 +713,7 @@ class SingleAgentEnv(gym.Env):
                      # OR return same shape.
                      observations[f"laser_map_robot{i}"] = np.zeros(
                          (self.laser_map_size, self.laser_map_size, self.laser_map_size), 
-                         dtype=np.uint8
+                         dtype=np.float32
                      )
 
             if self.obs_relative_position_target:
@@ -802,23 +742,20 @@ class SingleAgentEnv(gym.Env):
 
         target_data = [float(self.target_position[0]), float(self.target_position[1]), float(self.target_position[2])]
 
-        target_data = [float(self.target_position[0]), float(self.target_position[1]), float(self.target_position[2])]
-
-        # OPTIMIZATION: Use cached walls data (Zero allocation/computation per frame)
-        # walls_indices = np.argwhere(self.grid_matrix == self.occupied_cells) # REMOVED
-        walls_data = self.cached_walls_data 
+        # np.argwhere retorna os índices [x, y, z] onde a condição é verdadeira
+        # Isso é muito mais rápido do que fazer 3 loops for aninhados
+        walls_indices = np.argwhere(self.grid_matrix == self.occupied_cells)
+        walls_data = walls_indices.tolist() # Converte para lista Python simples para o JSON
 
         # Atualiza a global em vez da local
         GLOBAL_frame_data = {
+            "grid_size": 15,
+            "target": target_data,
             "robots": robots_data,
-            "obstacles": obstacles_data,
+            "dynamic_obstacles": obstacles_data,
             "walls": walls_data,
-            "target": target_data
+            "reset": reset
         }
-
-        # OPTIMIZATION: Process Pygame event queue to prevent "Not Responding" / Memory accumulation
-        if self.render_mode == "human":
-            pygame.event.pump()
 
         if self.clock is not None:
             self.clock.tick(self.metadata["render_fps"])

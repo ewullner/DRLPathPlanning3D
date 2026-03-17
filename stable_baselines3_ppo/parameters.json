@@ -1,11 +1,11 @@
 {
     "visualization": {
         "visualization": false,
-        "draw_agent": false,
-        "draw_target": false,
-        "draw_trajectory": false,
-        "text": false,
-        "grid_lines": false,
+        "draw_agent": true,
+        "draw_target": true,
+        "draw_trajectory": true,
+        "text": true,
+        "grid_lines": true,
         "FPS": 16
     },
     "map": {
@@ -17,18 +17,17 @@
         "n_cells_z": 15
     },
     "reward": {
-        "collision": -30.0,
-        "collision_mobile": -30.0,
+        "collision": -10.0,
+        "collision_mobile": -10.0,
         "walking": -0.001,
-        "goal_target": 100.0,
-        "towards_goal": 4,
-        "living_penalty": -0.05,
-        "repeated_pose": -1,
+        "goal_target": 10.0,
+        "towards_goal": 0.1,
+        "repeated_pose": -0.0005,
         "distance_mobile": -0.01
     },
     "agent": {
         "num_robots": 1,
-        "start_safe_dist": 1,
+        "start_safe_dist": 3,
         "laser_map_size": 15,
         "trajectory_length": 100,
         "num_random_robots": 0,
@@ -37,7 +36,7 @@
         "max_episode_steps": 80,
         "randomize_env_config": false,
         "runner_options_path": "../runner_options.json",
-        "max_robots": 2
+        "max_robots": 1
     },
     "observation": {
         "laser_map": true,
@@ -45,31 +44,35 @@
         "distance_goal_target": 1
     },
     "train": {
-        "total_train_timesteps": 1000000,
+        "total_train_timesteps": 100000,
         "state_dict_path": "",
         "vecnorm_path": "",
-        "learning_rate": 1e-4,
+        "learning_rate": 3e-05,
         "n_steps": 2048,
-        "batch_size": 256,
+        "batch_size": 1024,
         "n_epochs": 10,
         "gamma": 0.995,
         "clip_range": 0.2,
         "gae_lambda": 0.95,
         "verbose": 1,
-        "buffer_size": 100000,
+        "buffer_size": 200000,
         "learning_starts": 5000,
-        "exploration_fraction": 0.5,
-        "exploration_final_eps": 0.05,
+        "exploration_fraction": 0.2,
+        "exploration_final_eps": 0.01,
         "train_freq": 16,
         "target_update_interval": 5000,
-        "gradient_steps": 1,
+        "gradient_steps": 50,
         "tau": 0.005,
         "ent_coef": 0.01,
         "train_freq_ddpg": [
-            16,
+            256,
             "step"
         ],
-        "action_noise_sigma": 0.2,
-        "action_noise_theta": 0.15
+        "action_noise_sigma": 0.4,
+        "action_noise_theta": 0.2
+    },
+    "infer": {
+        "trained_model_path": "trained_models/PPO_train_map_10_2025-08-01T20_11_10_598419.zip",
+        "number_of_tests": 50000
     }
 }

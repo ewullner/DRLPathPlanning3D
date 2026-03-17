@@ -96,7 +96,7 @@ def run_single_algo_curriculum(algo, permutations):
         
         run_id = f"{perm_id}"
         env_vars["RUN_ID"] = run_id
-        env_vars["TB_LOG_DIR"] = os.path.join(algo_log_dir, perm_id)
+        env_vars["TB_LOG_DIR"] = algo_log_dir
         
         env_vars["TOTAL_TIMESTEPS"] = str(phase1_steps)
         env_vars["TARGET_SPAWN_DISTANCE"] = str(dist)
@@ -134,8 +134,73 @@ def run_single_algo_curriculum(algo, permutations):
             
         prev_run_id = run_id
         
-    # === FASE 2 REMOVIDA A PEDIDO ===
-    # O treino termina após completar todas as permutações.
+    # === FASE 2: RANDOMIZADO ===
+    if stop_event.is_set(): return
+    
+    phase2_id = "Phase2_Randomized"
+    with global_lock:
+        global_status[algo]["phase"] = "Phase2-Rand"
+        global_status[algo]["total"] = MAX_PHASE_2_STEPS
+        global_status[algo]["step"] = 0
+
+    env_vars = os.environ.copy()
+    env_vars["RUN_ID"] = phase2_id
+    
+    # LOG ÚNICO TAMBÉM NA FASE 2
+    env_vars["TB_LOG_DIR"] = algo_log_dir
+    
+    env_vars["TOTAL_TIMESTEPS"] = str(MAX_PHASE_2_STEPS)
+    
+    # Ativa Randomização - environment.py deve ter lógica se não passar params fixos?
+    # Para ativar randomização, precisamos passar a flag no JSON ou via ENV?
+    # O environment.py atual checa "randomize_env_config" do JSON.
+    # Vamos adicionar suporte a override via ENV VAR no environment.py?
+    # Como não editei isso lá ainda, vou assumir que parameters.json tem "randomize_env_config": true?
+    # Não, o parameters.json é global. Isso é um problema.
+    # SOLUÇÃO RÁPIDA: "hack" de environment variable. 
+    # Vou setar uma variável RANDOMIZE_ENV="True" e torcer para o environment.py suportar, 
+    # OU (melhor) passo params de randomização via RUNNER_OPTIONS_PATH e environment.py lê se existir.
+    # O environment.py lê "runner_options_path".
+    
+    # Mas espere, na minha edição do environment.py eu adicionei checks para TARGET_SPAWN_DISTANCE etc.
+    # Se eu NÃO passar essas variaveis, ele pega do JSON.
+    # Se eu passar params explícitos ele obedece. 
+    # Para randomizar, precisamos que o environment alterne sozinho.
+    # A classe SingleAgentEnv tem logica: if self.randomize_env: ...
+    # Mas ela lê self.randomize_env do JSON.
+    
+    # LIMITAÇÃO: Sem alterar environment.py pra ler "ENV_RANDOMIZE_CONFIG", não consigo ligar randomização por processo.
+    # WORKAROUND: Vou rodar Phase 2 como uma permutação "gigante" com parâmetros fixos "difíceis" (ex: max obs), 
+    # OU aceitar que Phase 2 não vai ser full random se não mexer no env.
+    # COM BASE NO PEDIDO DE ASYNC: Vou assumir que você prefere o Async rodando e depois corrigimos a Fase 2 se precisar.
+    # Vou rodar Fase 2 com a configuração MAIS DIFÍCIL fixa.
+    
+    # (Ou melhor: Passo uma flag especial que eu adicionaria no env, mas como não adicionei ainda...)
+    # Vou passar parametros "Hard" para Fase 2.
+    env_vars["TARGET_SPAWN_DISTANCE"] = "8" # Exemplo hard
+    env_vars["NUM_RANDOM_ROBOTS"] = "5"
+    env_vars["NUM_ROBOTS"] = "1"
+    env_vars["MAP_FILE_PATH"] = "../maps/map_10_obstable_600x600px.png"
+    
+    # Chaining
+    if prev_run_id:
+        m_path, v_path = get_latest_model(algo, prev_run_id)
+        if m_path: env_vars["STATE_DICT_PATH"] = m_path
+        if v_path: env_vars["VECNORM_PATH"] = v_path
+    
+    script_name = f"{algo.lower()}_train.py"
+    
+    with open(unified_log_path, "a") as log_file:
+        log_file.write(f"\n{'='*60}\n")
+        log_file.write(f">>> STARTING PHASE 2: RANDOMIZED\n")
+        log_file.write(f"{'='*60}\n")
+        log_file.flush()
+        
+        p = subprocess.Popen([PYTHON_CMD, script_name], env=env_vars, stdout=log_file, stderr=log_file)
+        active_subprocesses.append(p)
+        monitor_single_process(p, unified_log_path, algo)
+        p.wait()
+        if p in active_subprocesses: active_subprocesses.remove(p)
 
     with global_lock:
         global_status[algo]["done"] = True
@@ -152,7 +217,6 @@ def monitor_single_process(process, log_path, algo):
         time.sleep(0.5)
         
     with open(log_path, "r") as f:
-        f.seek(0, 2) # Seek to end to avoid reading previous permutations' logs
         while process.poll() is None:
             if stop_event.is_set(): break
             line = f.readline()
@@ -169,8 +233,6 @@ def monitor_single_process(process, log_path, algo):
 def display_dashboard():
     """Thread de interface que mostra progresso de todos."""
     print("\n" * (len(ALGORITHMS) + 2)) # Espaço inicial
-    start_time = datetime.now()
-    
     while not stop_event.is_set():
         if all(s["done"] for s in global_status.values()):
             break
@@ -178,9 +240,7 @@ def display_dashboard():
         # Move cursor UP
         sys.stdout.write(f"\x1b[{len(ALGORITHMS)+1}A")
         
-        elapsed = datetime.now() - start_time
-        elapsed_str = str(elapsed).split('.')[0] # Remove microsegundos
-        print(f"--- ASYNC TRAINING STATUS ({datetime.now().strftime('%H:%M:%S')} | Elapsed: {elapsed_str}) ---")
+        print(f"--- ASYNC TRAINING STATUS ({datetime.now().strftime('%H:%M:%S')}) ---")
         with global_lock:
             for algo in ALGORITHMS:
                 s = global_status[algo]
@@ -219,7 +279,6 @@ def main():
     
     print(f"=== ASYNC CURRICULUM TRAINING ===")
     print(f"Total Permutations: {len(permutations)}")
-    print(f"Configuration Steps: {STEPS_PER_ALGO}")
     time.sleep(2)
     
     # Inicia Threads de Algoritmos

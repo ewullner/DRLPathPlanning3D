@@ -2,9 +2,3 @@ venv/
 runs/
 logs_grid_search/
 trained_models/
-logs_training/
-logs_curriculum/
-logs_curriculum*/
-logs_training*/
-vec_normalize*/
-trained_models*/
