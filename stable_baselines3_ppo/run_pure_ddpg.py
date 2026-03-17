@@ -67,10 +67,10 @@ def run_single_algo_curriculum(algo, permutations):
         
         perm_id = f"Standard_Part{i}"
 
-        # USER REQUEST: Skip Part 0 (Assume pre-trained on other PC)
-        if i <= 2:
+        # USER REQUEST: Resume from Part 4 (5th Stage) due to Disk Failure
+        if i <= 3:
             print(f">>> [{algo}] SKIPPING {perm_id} (Assuming pre-trained model exists).")
-            # Set prev_run_id so Part 1 attempts to load Part 0's model
+            # Set prev_run_id so Part 4 attempts to load Part 3's model
             prev_run_id = perm_id 
             continue
         
@@ -104,7 +104,12 @@ def run_single_algo_curriculum(algo, permutations):
         env_vars["MKL_NUM_THREADS"] = threads_limit
         env_vars["OPENBLAS_NUM_THREADS"] = threads_limit
         env_vars["VECLIB_MAXIMUM_THREADS"] = threads_limit
+        env_vars["VECLIB_MAXIMUM_THREADS"] = threads_limit
         env_vars["NUMEXPR_NUM_THREADS"] = threads_limit
+        
+        # FIX: Enforcing "Hard Mode" Physics for DDPG (It thrived with -1.0 penalty)
+        env_vars["LIVING_PENALTY"] = "-1.0"
+        env_vars["TOWARDS_GOAL"] = "2.0"
         
         if prev_run_id:
             m_path, v_path = get_latest_model(algo, prev_run_id)

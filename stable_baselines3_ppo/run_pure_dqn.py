@@ -69,6 +69,13 @@ def run_single_algo_curriculum(algo, permutations):
         
         current_steps = 250_000 
             
+        # FIX: SMART RESUME. Skip if already done.
+        final_model_path = f"trained_models/DQN_train_{perm_id}.zip"
+        if os.path.exists(final_model_path):
+            print(f">>> SKIPPING FASE {i} ({perm_id}). Modelo já existe em {final_model_path}.")
+            prev_run_id = perm_id # Update prev_run_id so the next phase links to this one
+            continue
+
         print(f">>> [{algo}] Configurando FASE {i} (Standard): {current_steps} steps")
         # ---------------------------
 
@@ -97,7 +104,12 @@ def run_single_algo_curriculum(algo, permutations):
         env_vars["MKL_NUM_THREADS"] = threads_limit
         env_vars["OPENBLAS_NUM_THREADS"] = threads_limit
         env_vars["VECLIB_MAXIMUM_THREADS"] = threads_limit
+        env_vars["VECLIB_MAXIMUM_THREADS"] = threads_limit
         env_vars["NUMEXPR_NUM_THREADS"] = threads_limit
+
+        # FIX: Enforcing "Soft Mode" Physics for DQN (It collapsed with -1.0, needs -0.05)
+        env_vars["LIVING_PENALTY"] = "-0.05"
+        env_vars["TOWARDS_GOAL"] = "4.0"
         
         if prev_run_id:
             m_path, v_path = get_latest_model(algo, prev_run_id)

@@ -183,7 +183,11 @@ if state_dict_path and os.path.exists(state_dict_path):
     rb_path = state_dict_path.replace(".zip", "_rb.pkl")
     if os.path.exists(rb_path):
         print(f">>> CARREGANDO REPLAY BUFFER: {rb_path}")
-        model.load_replay_buffer(rb_path)
+        try:
+            model.load_replay_buffer(rb_path)
+        except Exception as e:
+            print(f">>> AVISO: ARQUIVO DE BUFFER CORROMPIDO ({e}).")
+            print(">>> Ignorando buffer antigo e iniciando com Buffer Vazio (Pesos do modelo preservados).")
     else:
         print(f">>> AVISO: Replay Buffer não encontrado em {rb_path}. Começando com buffer vazio.")
 else:

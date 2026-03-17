@@ -39,10 +39,10 @@ def main():
         param_file = "parameters.json"
         
         # ==================================================================================
-        # PHASE 1: UNIFIED RANDOMIZED TRAINING (5M Steps)
+        # PHASE 1: UNIFIED RANDOMIZED TRAINING (3M Steps)
         # ==================================================================================
         print("\n" + "="*60)
-        print(">>> PHASE 1: Unified Randomized Training (5,000,000 Steps)")
+        print(">>> PHASE 1: Unified Randomized Training (3,000,000 Steps)")
         print("="*60)
         
         # Generate a unified RUN_ID

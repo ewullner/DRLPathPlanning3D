@@ -142,17 +142,16 @@ else:
 
 custom_hyperparameters = {
     'learning_rate': current_lr, 
-    'batch_size': batch_size,
+    'batch_size': 256, # FIX 53: Reverted to 256 (Speed). 512 was too slow.
     'gamma': gamma,
     'verbose': verbose,
-    'buffer_size': 100000, # Standard Buffer.
-    'learning_starts': 2500, # Start learning earlier (Reward is stronger now).
-    'exploration_fraction': 0.5, 
-    'exploration_final_eps': 0.05, # Restored Standard Epsilon. Trust the Reward.
-    'exploration_initial_eps': initial_eps,  
-    'train_freq': 4, # FIX 42: Standard DQN Frequency. Batched updates (16/4) caused instability.
-    'target_update_interval': 10000, 
-    'tau': 1.0, 
+    'buffer_size': 100000, # FIX 58: EXTREME SAFETY. 100k = ~5.4GB (if max_robots=2). Prevents Freeze while keeping Compatibility. 
+    'learning_starts': 2500, 
+    'train_freq': 4, 
+    'target_update_interval': 250, # FIX 55: SOFT UPDATE (Proven Interval). Hard Updates (Fix 54) stifled learning.
+    'tau': 0.005, # FIX 55: DAMPENED SOFT. 0.5% (Slower than 1%). Prevents the "Parabola/Drift" while allowing learning.
+    'exploration_fraction': 1.0, 
+    'exploration_final_eps': 0.15, # FIX 55: REQUIRED NOISE. The agent needs 15% noise to reach 90%+. 5% is too low. 
     'gradient_steps': 1, # FIX 42: Standard Gradient Step.
     'max_grad_norm': 0.5, 
     'policy_kwargs': dict(

@@ -200,11 +200,11 @@ class SingleAgentEnv(gym.Env):
         self.collision_penalty = self.parameters["reward"]["collision"]
         self.walking = self.parameters["reward"]["walking"]
         self.goal_target_rw = self.parameters["reward"]["goal_target"]
-        self.towards_goal = self.parameters["reward"]["towards_goal"]
+        self.towards_goal = float(os.getenv("TOWARDS_GOAL", self.parameters["reward"]["towards_goal"])) # FIX: Allow Env Override
         self.repeated_pose = self.parameters["reward"]["repeated_pose"]
         self.distance_mobile = self.parameters["reward"]["distance_mobile"]
         self.collision_mobile = self.parameters["reward"]["collision_mobile"]
-        self.living_penalty = self.parameters["reward"].get("living_penalty", -1.0) # FIX: Configurable Living Penalty
+        self.living_penalty = float(os.getenv("LIVING_PENALTY", self.parameters["reward"].get("living_penalty", -0.05))) # FIX: Allow Env Override
         self.reward = 0.0
 
         # Action space setup (Use MAX robots)

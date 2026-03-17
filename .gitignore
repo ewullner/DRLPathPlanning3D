@@ -8,11 +8,3 @@ logs_curriculum*/
 logs_training*/
 vec_normalize*/
 trained_models*/
-dados_treino_final.zip
-data
-__pycache__/
-data
-policy.pth
-policy.optimizer.pth
-pytorch_variables.pth
-
